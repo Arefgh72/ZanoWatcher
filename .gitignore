@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+.venv/
+venv/
+env/
+
+# Build & Packaging
+build/
+dist/
+*.spec.bak
+
+# Portable User Data & Secrets (NEVER commit)
+data/
+logs/
+*.enc
+*.key
+state.json
+config.json
+watcher.log*
+
+# Zano Binaries & Wallet Files (NEVER commit)
+bin/*.exe
+bin/*.dll
+bin/*.zip
+*.wallet
+*.wallet.keys
+*.wallet.bkp
+*.outkey2ki
+*.address.txt
+
+# Test & IDE
+.pytest_cache/
+.coverage
+htmlcov/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
