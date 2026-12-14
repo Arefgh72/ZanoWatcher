@@ -1,0 +1,317 @@
+from __future__ import annotations
+
+import shutil
+import socket
+import secrets
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import jwt
+import requests
+
+from app.constants import TRACKING_SEED_RE
+from app.core.node_manager import to_simplewallet_daemon_arg
+
+
+class WalletValidationError(ValueError):
+    pass
+
+
+class WalletRpcError(RuntimeError):
+    pass
+
+
+def validate_tracking_seed(raw_seed: str) -> str:
+    cleaned = raw_seed.strip()
+    if not cleaned:
+        raise WalletValidationError("Tracking seed cannot be empty.")
+
+    # Hard block mnemonic spend phrases (e.g., 12/24/25/26 words)
+    words = cleaned.split()
+    if len(words) >= 12 or (" " in cleaned and ":" not in cleaned):
+        raise WalletValidationError(
+            "Security Alert: Full mnemonic spend seeds are strictly blocked. "
+            "Only Auditable Tracking Seeds (aZx...:<64-hex-view-key>:<timestamp>) are permitted."
+        )
+
+    if not TRACKING_SEED_RE.match(cleaned):
+        raise WalletValidationError(
+            "Invalid Auditable Tracking Seed format. Expected: "
+            "aZx...:<64-hex-view-key>:<creation_timestamp>"
+        )
+    return cleaned
+
+
+def extract_address_from_tracking_seed(tracking_seed: str) -> str:
+    return tracking_seed.strip().split(":", 1)[0]
+
+
+def format_address_preview(address: str) -> str:
+    if len(address) <= 18:
+        return address
+    return f"{address[:9]}...{address[-6:]}"
+
+
+def find_free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def create_watch_wallet_from_tracking_seed(
+    simplewallet_exe: Path,
+    wallet_dest: Path,
+    internal_password: str,
+    tracking_seed: str,
+) -> str:
+    cleaned_seed = validate_tracking_seed(tracking_seed)
+    if not simplewallet_exe.exists():
+        raise FileNotFoundError(f"simplewallet.exe not found: {simplewallet_exe}")
+
+    wallet_dest.parent.mkdir(parents=True, exist_ok=True)
+    if wallet_dest.exists():
+        raise FileExistsError(f"Destination wallet file already exists: {wallet_dest}")
+
+    cmd = [
+        str(simplewallet_exe),
+        "--offline-mode",
+        f"--restore-wallet={wallet_dest}",
+        f"--password={internal_password}",
+        "--log-level=0",
+    ]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        creationflags=creationflags,
+    )
+    try:
+        output, _ = proc.communicate(input=f"{cleaned_seed}\nexit\n", timeout=35)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise WalletRpcError("Timed out while creating watch-only wallet from tracking seed.")
+
+    if not wallet_dest.exists():
+        tail = (output or "").strip()[-300:]
+        raise WalletRpcError(f"Failed to create wallet from tracking seed. {tail}")
+
+    return extract_address_from_tracking_seed(cleaned_seed)
+
+
+def import_watch_only_wallet_files(source_wallet: Path, dest_wallet: Path) -> None:
+    src = source_wallet.resolve()
+    if not src.exists() or not src.is_file():
+        raise FileNotFoundError(f"Wallet file not found: {src}")
+
+    dest_wallet.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest_wallet)
+
+    # Preserve associated sidecar files (.outkey2ki / .keys) if present
+    for suffix in (".outkey2ki", ".keys"):
+        sidecar_src = Path(f"{src}{suffix}")
+        if sidecar_src.exists() and sidecar_src.is_file():
+            shutil.copy2(sidecar_src, Path(f"{dest_wallet}{suffix}"))
+
+
+def delete_wallet_files(wallet_path: Path) -> None:
+    candidates = [
+        wallet_path,
+        Path(f"{wallet_path}.outkey2ki"),
+        Path(f"{wallet_path}.keys"),
+        Path(f"{wallet_path}.bkp"),
+    ]
+    for p in candidates:
+        if p.exists() and p.is_file():
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+class WalletProcess:
+    """Manages an isolated simplewallet.exe RPC instance protected by ephemeral JWT."""
+
+    def __init__(
+        self,
+        wallet_id: str,
+        label: str,
+        wallet_path: Path,
+        wallet_password: str,
+    ):
+        self.wallet_id = wallet_id
+        self.label = label
+        self.wallet_path = wallet_path
+        self.wallet_password = wallet_password
+        self.rpc_port: int | None = None
+        self._jwt_secret: str = secrets.token_hex(32)
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._daemon_url: str = ""
+
+    def is_running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def start(self, simplewallet_exe: Path, daemon_url: str) -> None:
+        if self.is_running():
+            return
+        if not simplewallet_exe.exists():
+            raise FileNotFoundError(f"simplewallet.exe missing: {simplewallet_exe}")
+        if not self.wallet_path.exists():
+            raise FileNotFoundError(f"Wallet file missing: {self.wallet_path}")
+
+        self.rpc_port = find_free_local_port()
+        self._jwt_secret = secrets.token_hex(32)
+        self._daemon_url = daemon_url
+        daemon_arg = to_simplewallet_daemon_arg(daemon_url)
+
+        cmd = [
+            str(simplewallet_exe),
+            f"--wallet-file={self.wallet_path}",
+            f"--password={self.wallet_password}",
+            "--rpc-bind-ip=127.0.0.1",
+            f"--rpc-bind-port={self.rpc_port}",
+            f"--daemon-address={daemon_arg}",
+            f"--jwt-secret={self._jwt_secret}",
+            "--log-level=0",
+        ]
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self._proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+
+    def _build_auth_headers(self) -> dict[str, str]:
+        now = int(time.time())
+        token = jwt.encode(
+            {"iat": now, "exp": now + 60},
+            self._jwt_secret,
+            algorithm="HS256",
+        )
+        return {
+            "Zano-Access-Token": token,
+            "Content-Type": "application/json",
+        }
+
+    def rpc(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout: float = 15.0,
+    ) -> dict[str, Any]:
+        if not self.is_running() or self.rpc_port is None:
+            raise WalletRpcError("Wallet RPC process is not running.")
+
+        url = f"http://127.0.0.1:{self.rpc_port}/json_rpc"
+        payload = {
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": method,
+            "params": params if params is not None else {},
+        }
+        try:
+            resp = requests.post(
+                url,
+                json=payload,
+                headers=self._build_auth_headers(),
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+        except Exception as exc:
+            raise WalletRpcError(f"RPC call '{method}' failed: {exc}") from exc
+
+        if "error" in body:
+            err = body["error"]
+            raise WalletRpcError(f"RPC '{method}' error: {err}")
+        return body.get("result") or {}
+
+    def wait_until_ready(self, timeout_sec: float = 25.0) -> bool:
+        deadline = time.time() + timeout_sec
+        while time.time() < deadline:
+            if not self.is_running():
+                return False
+            try:
+                self.get_address()
+                return True
+            except WalletRpcError:
+                time.sleep(0.5)
+        return False
+
+    def get_address(self) -> str:
+        res = self.rpc("getaddress", timeout=8.0)
+        return str(res.get("address", ""))
+
+    def get_wallet_info_safe(self) -> dict[str, Any]:
+        try:
+            return self.rpc("get_wallet_info", timeout=8.0)
+        except WalletRpcError:
+            return {}
+
+    def ensure_watch_only(self) -> None:
+        """Reject spend-capable wallet files if opened via watch-only file import."""
+        info = self.get_wallet_info_safe()
+        for key in ("is_watch_only", "is_whatch_only", "watch_only"):
+            if key in info and info[key] is False:
+                raise WalletValidationError(
+                    "Security Alert: Selected .wallet file is NOT watch-only (contains spend key)."
+                )
+        try:
+            restore = self.rpc("get_restore_info", timeout=5.0)
+            if restore.get("seed_phrase"):
+                raise WalletValidationError(
+                    "Security Alert: Selected .wallet file exposes a mnemonic spend seed."
+                )
+        except WalletRpcError:
+            # Watch-only wallets typically reject get_restore_info or do not return seed_phrase
+            pass
+
+    def get_balance(self) -> dict[str, Any]:
+        return self.rpc("getbalance", timeout=15.0)
+
+    def get_recent_txs(
+        self, count: int = 25, offset: int = 0, exclude_unconfirmed: bool = False
+    ) -> dict[str, Any]:
+        return self.rpc(
+            "get_recent_txs_and_info3",
+            params={
+                "count": count,
+                "offset": offset,
+                "order": "FROM_END_TO_BEGIN",
+                "exclude_mining_txs": False,
+                "exclude_unconfirmed": exclude_unconfirmed,
+                "update_provision_info": True,
+            },
+            timeout=20.0,
+        )
+
+    def store(self, timeout: float = 8.0) -> bool:
+        if not self.is_running():
+            return False
+        try:
+            self.rpc("store", timeout=timeout)
+            return True
+        except WalletRpcError:
+            return False
+
+    def stop(self) -> None:
+        if self._proc is None:
+            return
+        if self.is_running():
+            self.store(timeout=6.0)
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                try:
+                    self._proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+        self._proc = None
+        self.rpc_port = None
