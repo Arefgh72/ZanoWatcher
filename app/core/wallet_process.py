@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shutil
 import socket
 import secrets
@@ -13,6 +14,10 @@ import requests
 
 from app.constants import TRACKING_SEED_RE
 from app.core.node_manager import to_simplewallet_daemon_arg
+
+_OPENED_ADDR_RE = re.compile(
+    r"((?:aZx|Zx|iZx|aiZx|gwZ|gwiZ)[1-9A-HJ-NP-Za-km-z]{85,130})"
+)
 
 
 class WalletValidationError(ValueError):
@@ -28,7 +33,6 @@ def validate_tracking_seed(raw_seed: str) -> str:
     if not cleaned:
         raise WalletValidationError("Tracking seed cannot be empty.")
 
-    # Hard block mnemonic spend phrases (e.g., 12/24/25/26 words)
     words = cleaned.split()
     if len(words) >= 12 or (" " in cleaned and ":" not in cleaned):
         raise WalletValidationError(
@@ -103,6 +107,64 @@ def create_watch_wallet_from_tracking_seed(
     return extract_address_from_tracking_seed(cleaned_seed)
 
 
+def export_watch_only_from_existing_wallet(
+    simplewallet_exe: Path,
+    source_wallet: Path,
+    source_password: str,
+    dest_watch_wallet: Path,
+    new_watch_password: str,
+) -> str:
+    """Export a read-only copy via offline save_watch_only without storing the source file/password."""
+    src = source_wallet.resolve()
+    if not simplewallet_exe.exists():
+        raise FileNotFoundError(f"simplewallet.exe not found: {simplewallet_exe}")
+    if not src.exists() or not src.is_file():
+        raise FileNotFoundError(f"Source wallet file not found: {src}")
+    if any(ch.isspace() for ch in new_watch_password):
+        raise ValueError("Internal watch-only password must not contain spaces.")
+
+    dest_watch_wallet.parent.mkdir(parents=True, exist_ok=True)
+    if dest_watch_wallet.exists():
+        raise FileExistsError(f"Destination file already exists: {dest_watch_wallet}")
+
+    cmd = [
+        str(simplewallet_exe),
+        "--offline-mode",
+        f"--wallet-file={src}",
+        f"--password={source_password}",
+        "--log-level=0",
+    ]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(dest_watch_wallet.parent),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        creationflags=creationflags,
+    )
+    # Run inside dest_watch_wallet.parent so only filename (no spaces) is passed to save_watch_only
+    stdin_script = f"save_watch_only {dest_watch_wallet.name} {new_watch_password}\nexit\n"
+    try:
+        output, _ = proc.communicate(input=stdin_script, timeout=40)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        raise WalletRpcError("Timed out while exporting watch-only wallet.")
+
+    if not dest_watch_wallet.exists():
+        out_text = (output or "").strip()
+        low = out_text.lower()
+        if "invalid password" in low or "wrong password" in low or "failed to load wallet" in low:
+            raise WalletValidationError(
+                "Could not open wallet file. Verify the password is correct and the file is a valid Zano wallet."
+            )
+        raise WalletRpcError(f"Watch-only export failed. {out_text[-350:]}")
+
+    match = _OPENED_ADDR_RE.search(output or "")
+    return match.group(1) if match else ""
+
+
 def import_watch_only_wallet_files(source_wallet: Path, dest_wallet: Path) -> None:
     src = source_wallet.resolve()
     if not src.exists() or not src.is_file():
@@ -111,7 +173,6 @@ def import_watch_only_wallet_files(source_wallet: Path, dest_wallet: Path) -> No
     dest_wallet.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dest_wallet)
 
-    # Preserve associated sidecar files (.outkey2ki / .keys) if present
     for suffix in (".outkey2ki", ".keys"):
         sidecar_src = Path(f"{src}{suffix}")
         if sidecar_src.exists() and sidecar_src.is_file():
@@ -268,7 +329,6 @@ class WalletProcess:
                     "Security Alert: Selected .wallet file exposes a mnemonic spend seed."
                 )
         except WalletRpcError:
-            # Watch-only wallets typically reject get_restore_info or do not return seed_phrase
             pass
 
     def get_balance(self) -> dict[str, Any]:
