@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 
 from app.core.wallet_process import (
+    ZANO_RPC_ORIGIN,
+    WalletProcess,
     WalletValidationError,
     build_zano_jwt_token,
     validate_tracking_seed,
@@ -51,7 +53,7 @@ def test_invalid_view_key_length_rejected() -> None:
         validate_tracking_seed(bad_seed)
 
 
-def test_zano_jwt_token_matches_zano_standard_base64_spec() -> None:
+def test_zano_jwt_token_and_required_origin_header(tmp_path: Path) -> None:
     body = b'{"jsonrpc":"2.0","id":0,"method":"getaddress","params":{}}'
     secret = "a" * 64
     token = build_zano_jwt_token(body, secret)
@@ -81,6 +83,11 @@ def test_zano_jwt_token_matches_zano_standard_base64_spec() -> None:
     assert payload["user"] == "zano_extension"
     assert isinstance(payload["salt"], str) and len(payload["salt"]) == 64
     assert isinstance(payload["exp"], int)
+
+    wp = WalletProcess("w1", "Test", tmp_path / "t.wallet", "pass")
+    hdrs = wp._build_auth_headers(body)
+    assert hdrs["Origin"] == ZANO_RPC_ORIGIN
+    assert "Zano-Access-Token" in hdrs
 
 
 def test_master_password_vault_roundtrip_and_tamper_protection(tmp_path: Path) -> None:
