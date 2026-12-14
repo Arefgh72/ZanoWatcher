@@ -15,6 +15,7 @@ from app.paths import (
     ensure_directories,
     get_ipc_lock_path,
     get_log_path,
+    get_state_path,
     get_vault_path,
 )
 from app.single_instance import SingleInstanceGuard
