@@ -1,7 +1,11 @@
 # ZanoWatcher
 
+[![Build & Release ZanoWatcher Portable](https://github.com/Arefgh72/ZanoWatcher/actions/workflows/build-release.yml/badge.svg)](https://github.com/Arefgh72/ZanoWatcher/actions/workflows/build-release.yml)
+
 A lightweight, **portable Windows watch-only monitor** for the [Zano](https://zano.org) privacy blockchain.  
 ZanoWatcher runs quietly minimized in your Windows System Tray, monitors one or more watch-only wallets on a configurable timer, evaluates deposit & balance targets, and sends real-time notifications via **Windows Toast** and a **user-locked Telegram Bot**.
+
+Download pre-built Windows portable releases from: **[GitHub Releases](https://github.com/Arefgh72/ZanoWatcher/releases)**
 
 > **Strictly Non-Custodial / Watch-Only:** ZanoWatcher never accepts or stores full mnemonic spend seeds. It cannot sign or spend transactions.
 
@@ -13,10 +17,10 @@ ZanoWatcher runs quietly minimized in your Windows System Tray, monitors one or 
 - **Multi-Wallet Watch-Only Support:**
   - Import **Auditable Tracking Seeds** (`aZx...:<view_key>:<timestamp>`)
   - Import **Watch-Only `.wallet` files** (preserving `.outkey2ki` cleanly with graceful `store` flushes)
-  - Hard-blocks 24/25/26-word spend seeds at validation level.
+  - Hard-blocks 12/24/25/26-word spend seeds at validation level.
 - **24/7 Minimized Background Watcher:**
   - Closing (`X`) or minimizing hides to the **Windows System Tray** with live status icon (Green = Watching, Yellow = Syncing/Reconnecting, Red = Error/Paused).
-  - Single-instance lock (re-opening the `.exe` wakes the tray window instead of launching duplicates).
+  - Single-instance lock (re-opening `ZanoWatcher.exe` wakes the tray window instead of launching duplicates).
   - Process Watchdog automatically recovers from Windows Sleep/Hibernate or daemon disconnects.
   - Safe Windows shutdown hook (`WM_QUERYENDSESSION`) calls RPC `store` on all wallets before exit.
   - Silent initial historical sync prevents Telegram spam when adding older wallets.
@@ -60,7 +64,7 @@ For transparency and security, this repository does **not** ship compiled Zano b
 Requirements: **Windows 10/11 (64-bit)** and **Python 3.11+**.
 
 ```powershell
-git clone https://github.com/<your-username>/ZanoWatcher.git
+git clone https://github.com/Arefgh72/ZanoWatcher.git
 cd ZanoWatcher
 python -m venv .venv
 .\.venv\Scripts\activate
@@ -83,14 +87,14 @@ Run the included build script to create a clean portable folder in `dist/ZanoWat
 .\build_portable.bat
 ```
 
-Package `dist/ZanoWatcher/` together with an empty `bin/` directory as `ZanoWatcher-Win64-Portable.zip`.
+Package `dist/ZanoWatcher/` together with its `bin/` directory as `ZanoWatcher-Win64-Portable.zip`.
 
 ---
 
 ## Running Unit Tests
 
 ```powershell
-pytest -v
+python -m pytest -v
 ```
 
 ---
