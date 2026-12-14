@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import base64
 import collections
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -14,7 +16,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import jwt
 import requests
 
 from app.constants import TRACKING_SEED_RE
@@ -205,15 +206,30 @@ def delete_wallet_files(wallet_path: Path) -> None:
 
 
 def build_zano_jwt_token(body_bytes: bytes, jwt_secret: str) -> str:
-    """Build Zano-compliant HS256 JWT including body_hash, user, salt, and exp."""
+    """Build Zano's exact standard-Base64 HS256 token (matches docs.zano.org JWT guide)."""
     body_hash = hashlib.sha256(body_bytes).hexdigest()
-    payload = {
-        "body_hash": body_hash,
-        "user": "zano_watcher",
-        "salt": secrets.token_hex(32),
-        "exp": int(time.time()) + 60,
-    }
-    return str(jwt.encode(payload, jwt_secret, algorithm="HS256"))
+    header_json = json.dumps(
+        {"alg": "HS256", "typ": "JWT"}, separators=(",", ":")
+    ).encode("utf-8")
+    payload_json = json.dumps(
+        {
+            "body_hash": body_hash,
+            "user": "zano_extension",
+            "salt": secrets.token_hex(32),
+            "exp": int(time.time()) + 60,
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+    encoded_header = base64.b64encode(header_json).decode("ascii").rstrip("=")
+    encoded_payload = base64.b64encode(payload_json).decode("ascii").rstrip("=")
+    signing_input = f"{encoded_header}.{encoded_payload}".encode("ascii")
+
+    sig_digest = hmac.new(
+        jwt_secret.encode("utf-8"), signing_input, hashlib.sha256
+    ).digest()
+    encoded_signature = base64.b64encode(sig_digest).decode("ascii").rstrip("=")
+    return f"{encoded_header}.{encoded_payload}.{encoded_signature}"
 
 
 class WalletProcess:
