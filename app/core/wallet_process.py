@@ -23,6 +23,9 @@ from app.core.node_manager import to_simplewallet_daemon_arg
 
 logger = logging.getLogger("zanowatcher.wallet")
 
+# Required by simplewallet v2.2.3+ wallet_rpc_server::auth_http_request
+ZANO_RPC_ORIGIN = "chrome-extension://akcgnllhhhkcpmlenfpicmcpgfpindlb"
+
 _OPENED_ADDR_RE = re.compile(
     r"((?:aZx|Zx|iZx|aiZx|gwZ|gwiZ)[1-9A-HJ-NP-Za-km-z]{85,130})"
 )
@@ -196,6 +199,7 @@ def delete_wallet_files(wallet_path: Path) -> None:
         Path(f"{wallet_path}.outkey2ki"),
         Path(f"{wallet_path}.keys"),
         Path(f"{wallet_path}.bkp"),
+        wallet_path.with_suffix(".cli.log"),
     ]
     for p in candidates:
         if p.exists() and p.is_file():
@@ -206,7 +210,7 @@ def delete_wallet_files(wallet_path: Path) -> None:
 
 
 def build_zano_jwt_token(body_bytes: bytes, jwt_secret: str) -> str:
-    """Build Zano's exact standard-Base64 HS256 token (matches docs.zano.org JWT guide)."""
+    """Build Zano's exact standard-Base64 HS256 token (verified against simplewallet v2.2.3)."""
     body_hash = hashlib.sha256(body_bytes).hexdigest()
     header_json = json.dumps(
         {"alg": "HS256", "typ": "JWT"}, separators=(",", ":")
@@ -246,6 +250,7 @@ class WalletProcess:
         self.label = label
         self.wallet_path = wallet_path
         self.wallet_password = wallet_password
+        self.cli_log_path = wallet_path.with_suffix(".cli.log")
         self.rpc_port: int | None = None
         self.last_start_error: str = ""
         self._jwt_secret: str = secrets.token_hex(32)
@@ -258,9 +263,19 @@ class WalletProcess:
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
-    def get_recent_logs_tail(self, count: int = 8) -> str:
-        with self._log_lock:
-            lines = list(self._recent_logs)[-count:]
+    def get_recent_logs_tail(self, count: int = 10) -> str:
+        lines: list[str] = []
+        if self.cli_log_path.exists():
+            try:
+                raw_lines = self.cli_log_path.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
+                lines = [ln.strip() for ln in raw_lines if ln.strip()][-count:]
+            except OSError:
+                pass
+        if not lines:
+            with self._log_lock:
+                lines = list(self._recent_logs)[-count:]
         return " | ".join(lines)
 
     def _drain_stdout(self, proc: subprocess.Popen[str]) -> None:
@@ -273,21 +288,6 @@ class WalletProcess:
                     continue
                 with self._log_lock:
                     self._recent_logs.append(line)
-                low = line.lower()
-                if any(
-                    kw in low
-                    for kw in (
-                        "error",
-                        "failed",
-                        "exception",
-                        "unable",
-                        "invalid",
-                        "jwt",
-                        "http",
-                        "opened wallet",
-                    )
-                ):
-                    logger.info("[%s CLI] %s", self.label, line)
         except Exception:
             pass
 
@@ -303,6 +303,13 @@ class WalletProcess:
         with self._log_lock:
             self._recent_logs.clear()
 
+        if self.cli_log_path.exists():
+            try:
+                if self.cli_log_path.stat().st_size > 2_000_000:
+                    self.cli_log_path.unlink()
+            except OSError:
+                pass
+
         self.rpc_port = find_free_local_port()
         self._jwt_secret = secrets.token_hex(32)
         self._daemon_url = daemon_url
@@ -316,6 +323,7 @@ class WalletProcess:
             f"--rpc-bind-port={self.rpc_port}",
             f"--daemon-address={daemon_arg}",
             f"--jwt-secret={self._jwt_secret}",
+            f"--log-file={self.cli_log_path}",
             "--log-level=1",
         ]
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -340,6 +348,7 @@ class WalletProcess:
     def _build_auth_headers(self, body_bytes: bytes) -> dict[str, str]:
         token = build_zano_jwt_token(body_bytes, self._jwt_secret)
         return {
+            "Origin": ZANO_RPC_ORIGIN,
             "Zano-Access-Token": token,
             "Content-Type": "application/json",
         }
@@ -402,8 +411,10 @@ class WalletProcess:
             except WalletRpcError as exc:
                 last_rpc_err = str(exc)
                 if "HTTP 401" in last_rpc_err or "HTTP 403" in last_rpc_err:
-                    self.last_start_error = last_rpc_err
-                    logger.error("[%s] %s", self.label, last_rpc_err)
+                    time.sleep(0.2)
+                    tail = self.get_recent_logs_tail(12)
+                    self.last_start_error = f"{last_rpc_err} | CLI Log: {tail}".strip()
+                    logger.error("[%s] %s", self.label, self.last_start_error)
                     return False
                 time.sleep(0.6)
 
