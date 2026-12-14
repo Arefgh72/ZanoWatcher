@@ -21,7 +21,11 @@ from app.core.node_manager import (
 )
 from app.core.notifier import Notifier
 from app.core.telegram_bot import TelegramBotClient
-from app.core.wallet_process import WalletProcess, WalletRpcError
+from app.core.wallet_process import (
+    WalletProcess,
+    WalletRpcError,
+    format_address_preview,
+)
 from app.models import (
     AlertEvent,
     TxAlertState,
@@ -189,6 +193,7 @@ class WatcherEngine:
         self._wake_event.clear()
         self._sync_process_pool()
 
+        logger.info("WatcherEngine started.")
         self._worker_thread = threading.Thread(
             target=self._run_loop, name="ZanoWatcherLoop", daemon=True
         )
@@ -213,6 +218,7 @@ class WatcherEngine:
             self._state_store.save()
         except Exception:
             pass
+        logger.info("WatcherEngine stopped.")
 
     def stop_all_wallets(self) -> None:
         with self._lock:
@@ -321,6 +327,10 @@ class WatcherEngine:
             return
 
         vault = self.get_vault_snapshot()
+        if not any(w.enabled for w in vault.wallets):
+            self._emit_status()
+            return
+
         active_node = self._node_manager.get_active_node()
         node_health = test_node_connection(active_node.url, timeout=6.0)
 
@@ -432,12 +442,24 @@ class WatcherEngine:
             wallet_password=wallet.wallet_password,
         )
         proc.start(simplewallet_exe, node_url)
-        if not proc.wait_until_ready(timeout_sec=25.0):
+        logger.info(
+            "Starting simplewallet RPC for '%s' on 127.0.0.1:%s -> %s",
+            wallet.label,
+            proc.rpc_port,
+            node_url,
+        )
+        if not proc.wait_until_ready(timeout_sec=45.0):
+            err_detail = proc.last_start_error or "Wallet RPC failed to become ready."
             proc.stop()
-            raise WalletRpcError("Wallet RPC failed to become ready.")
+            raise WalletRpcError(err_detail)
 
         proc.ensure_watch_only()
         addr = proc.get_address()
+        logger.info(
+            "Wallet '%s' RPC ready (%s)",
+            wallet.label,
+            format_address_preview(addr) if addr else "unknown address",
+        )
         with self._lock:
             self._processes[wallet.id] = proc
             if wallet.id in self._statuses:
@@ -527,6 +549,12 @@ class WatcherEngine:
                     )
                     proc.store(timeout=5.0)
                     self._state_store.update_last_store_ts(wallet.id, persist=True)
+                    logger.info(
+                        "Initial sync complete for '%s' (height %d, balance %.4f ZANO).",
+                        wallet.label,
+                        wallet_height,
+                        total_zano,
+                    )
                     self._notifier.dispatch(
                         AlertEvent(
                             wallet_id=wallet.id,
@@ -537,6 +565,13 @@ class WatcherEngine:
                             notify_windows=wallet.targets.notify_windows,
                             notify_telegram=wallet.targets.notify_telegram,
                         )
+                    )
+                else:
+                    logger.info(
+                        "Syncing '%s': %d / %d",
+                        wallet.label,
+                        wallet_height,
+                        daemon_height,
                     )
                 return
 
@@ -649,7 +684,11 @@ class WatcherEngine:
                         wallet.id, tx_hash, TxAlertState.CONFIRMED.value
                     )
                     new_confirmed_found = True
-                    conf_label = "Mempool (0 conf threshold)" if tx_height == 0 else f"Confirmed ({confs} confs)"
+                    conf_label = (
+                        "Mempool (0 conf threshold)"
+                        if tx_height == 0
+                        else f"Confirmed ({confs} confs)"
+                    )
                     self._notifier.dispatch(
                         AlertEvent(
                             wallet_id=wallet.id,
