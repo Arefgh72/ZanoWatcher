@@ -70,7 +70,7 @@ OPTION 1: Convert Your Existing Wallet (.zan / .wallet) Automatically  [Easiest]
 ===============================================================================
 If you already use Zano Desktop GUI (`.zan`) or CLI (`.wallet`), you don't need
 to open PowerShell at all:
-1. Click [+ Add Watch-Only Wallet] -> select [Convert Existing Wallet (.zan/.wallet)].
+1. Click [+ Add Watch-Only Wallet] -> select [Convert Existing (.zan/.wallet)].
 2. Click [Scan All Drives (C:, D:, ...)] to automatically find your wallet file
    anywhere on your PC, or click [Browse].
 3. Enter your wallet password ONCE (kept in RAM only, never saved to disk).
@@ -93,7 +93,7 @@ Run in PowerShell inside the ZanoWatcher folder:
 OPTION 3: Import an Already-Exported Watch-Only `.wallet` File
 ===============================================================================
 If you previously exported a watch-only file via `save_watch_only`, select
-[Import Watch-Only File] and browse to it."""
+[Watch-Only File] and browse to it."""
 
 SEED_INLINE_HELP_EN = (
     "Auditable Tracking Seed (`aZx...`) tracks BOTH deposits & spends accurately:\n"
@@ -403,7 +403,6 @@ class _AddWalletDialog(ctk.CTkToplevel):
             command=self._switch_inputs,
         ).pack(side="left")
 
-        # Contextual Step-by-Step Help Box
         help_card = ctk.CTkFrame(self, fg_color=BG_CARD, corner_radius=8)
         help_card.pack(fill="x", padx=18, pady=(2, 8))
 
@@ -430,7 +429,6 @@ class _AddWalletDialog(ctk.CTkToplevel):
         )
         self._help_box.pack(fill="x", padx=10, pady=(2, 10))
 
-        # Tracking seed container
         self._seed_frame = ctk.CTkFrame(self, fg_color=BG_CARD, corner_radius=8)
         ctk.CTkLabel(
             self._seed_frame,
@@ -443,7 +441,6 @@ class _AddWalletDialog(ctk.CTkToplevel):
         )
         self._seed_text.pack(fill="x", padx=12, pady=(0, 12))
 
-        # File selection container (used by both Convert Existing & Import Watch-Only)
         self._file_frame = ctk.CTkFrame(self, fg_color=BG_CARD, corner_radius=8)
         file_btn_row = ctk.CTkFrame(self._file_frame, fg_color="transparent")
         file_btn_row.pack(fill="x", padx=12, pady=(12, 6))
@@ -1115,72 +1112,3 @@ class TabWallets(ctk.CTkFrame):
         self._state_store.remove_wallet_state(wallet_id)
         delete_wallet_files(resolve_wallet_file(wallet.wallet_filename))
         self.render_wallets()
-```
-
-**`tests/test_file_scanner.py`** *(تست واحد جدید برای اسکنر)*
-```python
-from __future__ import annotations
-
-import threading
-from pathlib import Path
-
-from app.core.file_scanner import scan_for_files
-
-
-def test_scan_finds_zan_wallet_and_simplewallet_across_roots(tmp_path: Path) -> None:
-    drive_c = tmp_path / "DriveC"
-    drive_d = tmp_path / "DriveD"
-    excluded_dir = tmp_path / "InternalWallets"
-    win_noise = drive_c / "Windows" / "System32"
-
-    (drive_c / "Users" / "Alice" / "Zano").mkdir(parents=True)
-    (drive_d / "Crypto" / "ZanoCLI").mkdir(parents=True)
-    excluded_dir.mkdir(parents=True)
-    win_noise.mkdir(parents=True)
-
-    gui_wallet = drive_c / "Users" / "Alice" / "Zano" / "main_gui.zan"
-    cli_wallet = drive_d / "Crypto" / "cli_watch.wallet"
-    cli_exe = drive_d / "Crypto" / "ZanoCLI" / "simplewallet.exe"
-    internal_copy = excluded_dir / "w_123.wallet"
-    fake_win_file = win_noise / "ignored.wallet"
-
-    gui_wallet.write_bytes(b"zan")
-    cli_wallet.write_bytes(b"wallet")
-    cli_exe.write_bytes(b"exe")
-    internal_copy.write_bytes(b"internal")
-    fake_win_file.write_bytes(b"sys")
-
-    wallets = scan_for_files(
-        target_extensions={".zan", ".wallet"},
-        exclude_dirs={excluded_dir},
-        roots=[drive_c, drive_d],
-        include_all_drives=False,
-    )
-    wallet_names = {p.name for p in wallets}
-    assert "main_gui.zan" in wallet_names
-    assert "cli_watch.wallet" in wallet_names
-    assert "w_123.wallet" not in wallet_names
-    assert "ignored.wallet" not in wallet_names
-
-    bins = scan_for_files(
-        target_filenames={"simplewallet.exe"},
-        roots=[drive_c, drive_d],
-        include_all_drives=False,
-    )
-    assert bins == [cli_exe]
-
-
-def test_scan_respects_stop_event(tmp_path: Path) -> None:
-    root = tmp_path / "Root"
-    root.mkdir()
-    (root / "a.zan").write_bytes(b"1")
-
-    stop_evt = threading.Event()
-    stop_evt.set()
-    res = scan_for_files(
-        target_extensions={".zan"},
-        roots=[root],
-        include_all_drives=False,
-        stop_event=stop_evt,
-    )
-    assert res == []
