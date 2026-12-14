@@ -44,6 +44,9 @@ class MainWindow(ctk.CTk):
         on_cleanup_complete: Callable[[], None] | None = None,
     ):
         super().__init__()
+        if start_minimized:
+            self.withdraw()
+
         self._vault_lock = threading.RLock()
         self._vault_manager = vault_manager
         self._state_store = state_store
@@ -79,7 +82,6 @@ class MainWindow(ctk.CTk):
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._on_window_close_button)
 
-        # Ensure HWND exists before installing Windows shutdown/sleep hook
         self.update_idletasks()
         self._lifecycle_hook = WindowsLifecycleHook(
             on_system_shutdown=self._on_windows_shutdown,
