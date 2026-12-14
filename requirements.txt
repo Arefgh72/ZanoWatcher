@@ -1,0 +1,9 @@
+customtkinter>=5.2.2
+pystray>=0.19.5
+Pillow>=10.0.0
+requests>=2.31.0
+PyJWT>=2.8.0
+cryptography>=42.0.0
+winotify>=1.1.0
+pyinstaller>=6.0.0
+pytest>=8.0.0
