@@ -18,8 +18,8 @@ from app.constants import (
     ZANO_RELEASES_URL,
     ZANO_VERIFY_GUIDE_URL,
 )
-from app.core.drive_scanner import scan_all_drives
-from app.paths import get_simplewallet_path
+from app.core.file_scanner import scan_for_files
+from app.paths import get_bin_dir, get_simplewallet_path
 
 BINARY_SETUP_GUIDE_EN = f"""Zano Watch-Only Monitor — Official Binary Setup Guide
 
@@ -39,7 +39,8 @@ Please obtain the official Zano CLI wallet (`simplewallet.exe`) directly from Za
 
 3. Extract the archive and locate `simplewallet.exe` (you do NOT need `zanod.exe`
    unless you want to run your own local full node).
-   Click [Scan All Drives (C:, D:, ...)] or [Import simplewallet.exe] above.
+   Click [Scan All Drives] below to auto-locate it anywhere on C:, D:, etc.,
+   or copy it into `./bin/simplewallet.exe` / click [Import simplewallet.exe].
 
 Note: Zano v2.2.0+ (v2.2.3+ recommended) is required for compact sync and HF6 RPC support."""
 
@@ -114,15 +115,17 @@ def detect_candidate_binaries() -> list[Path]:
 
 def scan_all_drives_for_simplewallet(
     stop_event: threading.Event | None = None,
+    on_progress: Callable[[str, int], None] | None = None,
     on_found: Callable[[Path], None] | None = None,
-    on_progress: Callable[[str], None] | None = None,
 ) -> list[Path]:
-    return scan_all_drives(
-        exact_names=("simplewallet.exe",),
+    return scan_for_files(
+        target_filenames={"simplewallet.exe"},
+        roots=[get_bin_dir(), *detect_candidate_binaries()],
+        include_all_drives=True,
         stop_event=stop_event,
-        on_found=on_found,
         on_progress=on_progress,
-        max_results=30,
+        on_found=on_found,
+        max_results=50,
     )
 
 
