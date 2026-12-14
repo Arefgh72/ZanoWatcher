@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 
+import jwt
 import pytest
 
-from app.core.wallet_process import WalletValidationError, validate_tracking_seed
+from app.core.wallet_process import (
+    WalletValidationError,
+    build_zano_jwt_token,
+    validate_tracking_seed,
+)
 from app.main import SecretRedactingFilter
 from app.models import TelegramConfig, VaultData, VaultMode, WalletConfig, WalletSourceType
 from app.vault import VaultDecryptionError, VaultError, VaultManager
@@ -41,6 +47,18 @@ def test_invalid_view_key_length_rejected() -> None:
     )
     with pytest.raises(WalletValidationError):
         validate_tracking_seed(bad_seed)
+
+
+def test_zano_jwt_token_contains_body_hash_user_salt_exp() -> None:
+    body = b'{"jsonrpc":"2.0","id":0,"method":"getaddress","params":{}}'
+    secret = "a" * 64
+    token = build_zano_jwt_token(body, secret)
+    decoded = jwt.decode(token, secret, algorithms=["HS256"])
+
+    assert decoded["body_hash"] == hashlib.sha256(body).hexdigest()
+    assert decoded["user"] == "zano_watcher"
+    assert isinstance(decoded["salt"], str) and len(decoded["salt"]) == 64
+    assert isinstance(decoded["exp"], int)
 
 
 def test_master_password_vault_roundtrip_and_tamper_protection(tmp_path: Path) -> None:
