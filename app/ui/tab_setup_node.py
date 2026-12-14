@@ -17,9 +17,10 @@ from app.constants import (
 )
 from app.core.binary_setup import (
     BINARY_SETUP_GUIDE_EN,
-    detect_candidate_binaries,
     get_binary_status,
     import_simplewallet_binary,
+    probe_binary_version,
+    scan_all_drives_for_simplewallet,
     verify_sha256,
 )
 from app.core.node_manager import NodeManager, test_node_connection
@@ -29,7 +30,9 @@ from app.startup_win import set_run_at_startup
 from app.ui.theme import (
     ACCENT_PRIMARY,
     ACCENT_TEAL,
+    BG_CARD,
     BG_INPUT,
+    BG_PANEL,
     FONT_BODY,
     FONT_BODY_BOLD,
     FONT_MONO,
@@ -41,6 +44,165 @@ from app.ui.theme import (
     TEXT_SECONDARY,
     style_card,
 )
+
+
+class _ScanBinaryDialog(ctk.CTkToplevel):
+    """Background scanner across all Windows drives for simplewallet.exe."""
+
+    def __init__(
+        self,
+        master: ctk.CTkBaseClass,
+        on_imported: Callable[[], None],
+    ):
+        super().__init__(master)
+        self._on_imported = on_imported
+        self._stop_event = threading.Event()
+
+        self.title("Scan All Drives for simplewallet.exe")
+        self.geometry("620x420")
+        self.minsize(560, 360)
+        self.configure(fg_color=BG_PANEL)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.grab_set()
+
+        self._build_ui()
+        self._start_scan()
+
+    def _build_ui(self) -> None:
+        ctk.CTkLabel(
+            self,
+            text="Scanning C:, D:, and all local drives for simplewallet.exe...",
+            font=FONT_SUBTITLE,
+        ).pack(anchor="w", padx=18, pady=(14, 4))
+
+        self._prog_lbl = ctk.CTkLabel(
+            self,
+            text="Initializing drive scan...",
+            font=FONT_SMALL,
+            text_color=STATUS_YELLOW,
+            wraplength=580,
+            justify="left",
+        )
+        self._prog_lbl.pack(anchor="w", padx=18, pady=(0, 8))
+
+        self._results_frame = ctk.CTkScrollableFrame(self, fg_color=BG_INPUT)
+        self._results_frame.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+
+        btn_row = ctk.CTkFrame(self, fg_color="transparent")
+        btn_row.pack(fill="x", padx=18, pady=(0, 14))
+
+        self._stop_btn = ctk.CTkButton(
+            btn_row, text="Stop Scan", width=105, fg_color="#7F1D1D", command=self._stop_scan
+        )
+        self._stop_btn.pack(side="left")
+
+        ctk.CTkButton(
+            btn_row, text="Close", width=95, fg_color="#334155", command=self._on_close
+        ).pack(side="right")
+
+    def _start_scan(self) -> None:
+        def _on_progress(current_dir: str, found_count: int) -> None:
+            if not self.winfo_exists() or self._stop_event.is_set():
+                return
+            short = current_dir if len(current_dir) <= 68 else f"...{current_dir[-65:]}"
+            self.after(
+                0,
+                lambda s=short, c=found_count: self._prog_lbl.configure(
+                    text=f"Scanning: {s}   |   Found: {c}"
+                )
+                if self.winfo_exists()
+                else None,
+            )
+
+        def _on_found(path: Path) -> None:
+            is_compat, ver_text, _ = probe_binary_version(path)
+            self.after(
+                0,
+                lambda p=path, ok=is_compat, v=ver_text: self._add_candidate_row(p, ok, v),
+            )
+
+        def _worker() -> None:
+            results = scan_all_drives_for_simplewallet(
+                stop_event=self._stop_event,
+                on_progress=_on_progress,
+                on_found=_on_found,
+            )
+
+            def _done() -> None:
+                if not self.winfo_exists():
+                    return
+                self._stop_btn.configure(state="disabled")
+                if results:
+                    self._prog_lbl.configure(
+                        text=f"✅ Scan complete. Found {len(results)} candidate(s).",
+                        text_color=STATUS_GREEN,
+                    )
+                else:
+                    self._prog_lbl.configure(
+                        text="No simplewallet.exe found on any drive. Please download it from Zano Releases.",
+                        text_color=STATUS_RED,
+                    )
+
+            self.after(0, _done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _add_candidate_row(self, path: Path, is_compat: bool, ver_text: str) -> None:
+        if not self.winfo_exists():
+            return
+        card = ctk.CTkFrame(self._results_frame, fg_color=BG_CARD, corner_radius=6)
+        card.pack(fill="x", padx=6, pady=4)
+
+        info_col = ctk.CTkFrame(card, fg_color="transparent")
+        info_col.pack(side="left", fill="x", expand=True, padx=10, pady=8)
+
+        ctk.CTkLabel(
+            info_col,
+            text=str(path),
+            font=FONT_MONO,
+            wraplength=420,
+            justify="left",
+        ).pack(anchor="w")
+
+        status_txt = f"✅ {ver_text}" if is_compat else f"⚠️ {ver_text}"
+        ctk.CTkLabel(
+            info_col,
+            text=status_txt,
+            font=FONT_SMALL,
+            text_color=STATUS_GREEN if is_compat else STATUS_YELLOW,
+        ).pack(anchor="w")
+
+        ctk.CTkButton(
+            card,
+            text="Import",
+            width=85,
+            fg_color=ACCENT_PRIMARY if is_compat else "#334155",
+            state="normal" if is_compat else "disabled",
+            command=lambda p=path: self._import_path(p),
+        ).pack(side="right", padx=10)
+
+    def _import_path(self, path: Path) -> None:
+        try:
+            dest = import_simplewallet_binary(path)
+            self._stop_event.set()
+            self._on_imported()
+            messagebox.showinfo(
+                "Binary Imported",
+                f"Official simplewallet.exe imported cleanly to:\n{dest}",
+                parent=self,
+            )
+            self.destroy()
+        except Exception as exc:
+            messagebox.showerror("Import Failed", str(exc), parent=self)
+
+    def _stop_scan(self) -> None:
+        self._stop_event.set()
+        self._stop_btn.configure(state="disabled")
+        self._prog_lbl.configure(text="Scan stopped by user.", text_color=TEXT_SECONDARY)
+
+    def _on_close(self) -> None:
+        self._stop_event.set()
+        self.destroy()
 
 
 class TabSetupNode(ctk.CTkScrollableFrame):
@@ -95,9 +257,9 @@ class TabSetupNode(ctk.CTkScrollableFrame):
 
         ctk.CTkButton(
             btn_bar,
-            text="Auto-Detect",
+            text="Scan All Drives (C:, D:, ...)",
             fg_color="#334155",
-            command=self._on_auto_detect_binary,
+            command=self._on_scan_all_drives_binary,
         ).pack(side="left", padx=(0, 8))
 
         ctk.CTkButton(
@@ -115,7 +277,6 @@ class TabSetupNode(ctk.CTkScrollableFrame):
             command=lambda: webbrowser.open(ZANO_RELEASES_URL),
         ).pack(side="right")
 
-        # SHA-256 verification row
         sha_row = ctk.CTkFrame(bin_card, fg_color="transparent")
         sha_row.pack(fill="x", padx=14, pady=(0, 8))
 
@@ -135,7 +296,6 @@ class TabSetupNode(ctk.CTkScrollableFrame):
             command=self._on_verify_sha,
         ).pack(side="right")
 
-        # Collapsible English setup guide
         self._guide_box = ctk.CTkTextbox(
             bin_card,
             height=155,
@@ -218,7 +378,6 @@ class TabSetupNode(ctk.CTkScrollableFrame):
         )
         self._node_test_lbl.pack(anchor="w", padx=14, pady=(0, 10))
 
-        # Add custom node row
         add_row = ctk.CTkFrame(node_card, fg_color="transparent")
         add_row.pack(fill="x", padx=14, pady=(0, 10))
 
@@ -379,33 +538,12 @@ class TabSetupNode(ctk.CTkScrollableFrame):
         except Exception as exc:
             messagebox.showerror("Import Failed", str(exc), parent=self)
 
-    def _on_auto_detect_binary(self) -> None:
-        candidates = detect_candidate_binaries()
-        if not candidates:
-            messagebox.showinfo(
-                "Not Found",
-                "Could not auto-detect simplewallet.exe in ./bin/, Program Files, or Downloads.\n"
-                "Please download the official Zano CLI archive and import simplewallet.exe.",
-                parent=self,
-            )
-            return
-
-        target = get_simplewallet_path()
-        if candidates[0].resolve() == target.resolve():
+    def _on_scan_all_drives_binary(self) -> None:
+        def _imported() -> None:
             self._refresh_binary_status()
-            return
+            self._on_applied()
 
-        if messagebox.askyesno(
-            "Binary Detected",
-            f"Found simplewallet.exe at:\n{candidates[0]}\n\nImport it into ./bin/simplewallet.exe?",
-            parent=self,
-        ):
-            try:
-                import_simplewallet_binary(candidates[0])
-                self._refresh_binary_status()
-                self._on_applied()
-            except Exception as exc:
-                messagebox.showerror("Import Failed", str(exc), parent=self)
+        _ScanBinaryDialog(self, _imported)
 
     def _on_open_bin_dir(self) -> None:
         bin_dir = get_bin_dir()
@@ -449,6 +587,7 @@ class TabSetupNode(ctk.CTkScrollableFrame):
 
         def _worker() -> None:
             res = test_node_connection(active.url)
+
             def _update() -> None:
                 if not self.winfo_exists():
                     return
