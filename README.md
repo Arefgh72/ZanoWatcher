@@ -14,9 +14,12 @@ Download pre-built Windows portable releases from: **[GitHub Releases](https://g
 ## Key Features
 
 - **100% Portable Windows App:** Stores all data (`data/vault.enc`, `data/state.json`, `data/wallets/`) alongside `ZanoWatcher.exe` with no registry clutter (optional startup entry uses standard `HKCU` user key).
+- **All-Drive Auto-Discovery (No Hardcoded Paths):**
+  - Built-in background scanner searches `C:\`, `D:\`, `E:\`, and all mounted local/removable drives to automatically locate `simplewallet.exe` and existing `.zan` / `.wallet` files.
 - **Multi-Wallet Watch-Only Support:**
-  - Import **Auditable Tracking Seeds** (`aZx...:<view_key>:<timestamp>`)
-  - Import **Watch-Only `.wallet` files** (preserving `.outkey2ki` cleanly with graceful `store` flushes)
+  - **One-Click Convert Existing Wallet (`.zan` / `.wallet`):** Select your Zano Desktop or CLI wallet and enter its password once in RAM to export a strictly read-only copy offline (the original wallet and password are never saved).
+  - **Auditable Tracking Seeds** (`aZx...:<view_key>:<timestamp>`)
+  - **Import Watch-Only `.wallet` files** (preserving `.outkey2ki` cleanly with graceful `store` flushes)
   - Hard-blocks 12/24/25/26-word spend seeds at validation level.
 - **24/7 Minimized Background Watcher:**
   - Closing (`X`) or minimizing hides to the **Windows System Tray** with live status icon (Green = Watching, Yellow = Syncing/Reconnecting, Red = Error/Paused).
@@ -41,11 +44,11 @@ Download pre-built Windows portable releases from: **[GitHub Releases](https://g
 
 ## Step 1: Official Binary Setup (`simplewallet.exe`)
 
-For transparency and security, this repository does **not** ship compiled Zano binaries. You must place the official `simplewallet.exe` into the `./bin/` folder:
+For transparency and security, this repository does **not** ship compiled Zano binaries. You must place the official `simplewallet.exe` into `./bin/`:
 
 1. **Download Official Zano CLI Release:**
    - Go to [github.com/hyle-team/zano/releases](https://github.com/hyle-team/zano/releases) (or [zano.org/downloads](https://zano.org/downloads)).
-   - Download the latest Windows x64 CLI archive: `zano-win-x64-cli-release-v*.zip` (Zano `v2.2.3+` recommended).
+   - Download the latest Windows x64 CLI archive: `zano-win-x64-cli-release-v*.zip` (Zano `v2.2.3+` recommended) and extract it anywhere on your PC.
 2. **Verify Integrity (Strongly Recommended):**
    - Check the official SHA-256 checksum in PowerShell:
      ```powershell
@@ -54,43 +57,34 @@ For transparency and security, this repository does **not** ship compiled Zano b
    - Official Zano Build Signer PGP Fingerprint:
      `8095 41D2 C95F 794B 986E 879F A92B 86C2 F79F 971A`  
      ([Verification Guide](https://docs.zano.org/docs/build/how-to-verify-builds))
-3. **Place `simplewallet.exe`:**
-   - Extract the archive and copy `simplewallet.exe` into `./bin/simplewallet.exe`, **or** launch `ZanoWatcher.exe` and use the built-in Setup Wizard to browse/import and verify its SHA-256 hash automatically.
+3. **Import into ZanoWatcher:**
+   - Open ZanoWatcher -> **Setup & Node** -> click **`Scan All Drives (C:, D:, ...)`** (or **`Import simplewallet.exe`**) to locate and copy `simplewallet.exe` into `./bin/simplewallet.exe` automatically.
 
 ---
 
-## Step 2: How to Get a Watch-Only Wallet or Tracking Seed
+## Step 2: Adding Watch-Only Wallets
 
-Because Zano encrypts addresses, amounts, and balances on-chain, a plain `Zx...` public address cannot be queried on a block explorer. To monitor a wallet without giving ZanoWatcher any ability to spend funds, choose **one** of these two methods (also built directly into the app's **? Watch-Only Guide**):
+Because Zano encrypts addresses, amounts, and balances on-chain, a plain `Zx...` address cannot be queried on an explorer. Inside **Wallets & Targets -> + Add Watch-Only Wallet**, choose any of these three options:
 
-### Option A: Auditable Wallet Tracking Seed (`aZx...`) — Recommended
+### Option 1: Convert Existing Wallet (`.zan` / `.wallet`) Automatically — Easiest
+1. Select **Convert Existing (`.zan`/`.wallet`)**.
+2. Click **`Scan All Drives (C:, D:, ...)`** to search every drive on your PC automatically (or click **`Browse`**).
+3. Enter your wallet password once (used only in memory for offline conversion; never stored).
+4. ZanoWatcher exports a read-only copy into `./data/wallets/` with zero spend capability.
+
+### Option 2: Auditable Wallet Tracking Seed (`aZx...`) — Tracks Deposits & Spends
 Tracks **both incoming deposits and outgoing spends** accurately.  
-*(Note: Standard `Zx...` wallets cannot be converted to auditable; create an auditable wallet and transfer funds to it.)*
+*(Standard `Zx...` wallets cannot be converted to auditable; create a new auditable wallet and send funds to its `aZx...` address.)*
 
-1. Open PowerShell inside the `ZanoWatcher` folder (where `./bin/simplewallet.exe` is placed) and create a new auditable wallet:
+1. Open PowerShell inside the `ZanoWatcher` folder and run:
    ```powershell
    .\bin\simplewallet.exe --offline-mode --generate-new-auditable-wallet=my_auditable.wallet
    ```
-2. Set a wallet password when prompted, and back up your 26-word recovery phrase safely (`show_seed`).
-3. Copy the **`tracking seed`** printed in the console (`aZx...:<64-hex-view-key>:<timestamp>`).
-   * To display it again later, open `my_auditable.wallet` and run `tracking_seed`.
-4. Keep `my_auditable.wallet` safe in your main Zano Desktop/CLI wallet, and paste **only the Tracking Seed** into **ZanoWatcher -> Wallets & Targets -> + Add Watch-Only Wallet**.
+2. Back up your 26-word recovery phrase (`show_seed`) and copy the printed **`tracking seed`** (`aZx...:<64-hex-view-key>:<timestamp>`).
+3. Paste **only the Tracking Seed** into ZanoWatcher.
 
-### Option B: Watch-Only `.wallet` File (From ANY Existing `Zx...` Wallet)
-Use this if your funds are already in a standard `Zx...` wallet (CLI or Zano Desktop GUI). It detects **all incoming deposits** safely with zero spend capability.  
-*(Limitation: Watch-only files from standard `Zx...` wallets cannot detect external outgoing spends unless `.outkey2ki` key images are synced.)*
-
-1. Locate your existing `.wallet` file (in Zano Desktop GUI, open your wallet -> **Details** to find its file path).
-2. Open PowerShell inside the `ZanoWatcher` folder and open your wallet **offline**:
-   ```powershell
-   .\bin\simplewallet.exe --offline-mode --wallet-file="C:\path\to\your_wallet.wallet"
-   ```
-3. Enter your wallet password, then export a read-only watch wallet:
-   ```text
-   save_watch_only my_watchonly.wallet YOUR_WATCH_PASSWORD
-   exit
-   ```
-4. In **ZanoWatcher -> Wallets & Targets -> + Add Watch-Only Wallet -> Watch-Only .wallet File**, browse to `my_watchonly.wallet` and enter `YOUR_WATCH_PASSWORD`.
+### Option 3: Import Already-Exported Watch-Only File
+If you previously exported a watch-only `.wallet` file using `save_watch_only`, select **Watch-Only File** and locate it via **`Scan All Drives`** or **`Browse`**.
 
 *See also: [Official Zano Auditable Wallets Docs](https://docs.zano.org/docs/use/wallet-features/auditable-wallets) and [CLI Wallet Guide](https://docs.zano.org/docs/use/wallets/cli-wallet/using-cli-wallet).*
 
@@ -118,13 +112,9 @@ python -m app.main --minimized
 
 ## Building the Portable Windows Release
 
-Run the included build script to create a clean portable folder in `dist/ZanoWatcher/`:
-
 ```powershell
 .\build_portable.bat
 ```
-
-Package `dist/ZanoWatcher/` together with its `bin/` directory as `ZanoWatcher-Win64-Portable.zip`.
 
 ---
 
