@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import collections
+import hashlib
+import json
+import logging
 import re
+import secrets
 import shutil
 import socket
-import secrets
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -14,6 +19,8 @@ import requests
 
 from app.constants import TRACKING_SEED_RE
 from app.core.node_manager import to_simplewallet_daemon_arg
+
+logger = logging.getLogger("zanowatcher.wallet")
 
 _OPENED_ADDR_RE = re.compile(
     r"((?:aZx|Zx|iZx|aiZx|gwZ|gwiZ)[1-9A-HJ-NP-Za-km-z]{85,130})"
@@ -92,6 +99,8 @@ def create_watch_wallet_from_tracking_seed(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         creationflags=creationflags,
     )
     try:
@@ -142,9 +151,10 @@ def export_watch_only_from_existing_wallet(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         creationflags=creationflags,
     )
-    # Run inside dest_watch_wallet.parent so only filename (no spaces) is passed to save_watch_only
     stdin_script = f"save_watch_only {dest_watch_wallet.name} {new_watch_password}\nexit\n"
     try:
         output, _ = proc.communicate(input=stdin_script, timeout=40)
@@ -194,6 +204,18 @@ def delete_wallet_files(wallet_path: Path) -> None:
                 pass
 
 
+def build_zano_jwt_token(body_bytes: bytes, jwt_secret: str) -> str:
+    """Build Zano-compliant HS256 JWT including body_hash, user, salt, and exp."""
+    body_hash = hashlib.sha256(body_bytes).hexdigest()
+    payload = {
+        "body_hash": body_hash,
+        "user": "zano_watcher",
+        "salt": secrets.token_hex(32),
+        "exp": int(time.time()) + 60,
+    }
+    return str(jwt.encode(payload, jwt_secret, algorithm="HS256"))
+
+
 class WalletProcess:
     """Manages an isolated simplewallet.exe RPC instance protected by ephemeral JWT."""
 
@@ -209,12 +231,49 @@ class WalletProcess:
         self.wallet_path = wallet_path
         self.wallet_password = wallet_password
         self.rpc_port: int | None = None
+        self.last_start_error: str = ""
         self._jwt_secret: str = secrets.token_hex(32)
-        self._proc: subprocess.Popen[bytes] | None = None
+        self._proc: subprocess.Popen[str] | None = None
         self._daemon_url: str = ""
+        self._recent_logs: collections.deque[str] = collections.deque(maxlen=60)
+        self._log_lock = threading.Lock()
+        self._reader_thread: threading.Thread | None = None
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
+
+    def get_recent_logs_tail(self, count: int = 8) -> str:
+        with self._log_lock:
+            lines = list(self._recent_logs)[-count:]
+        return " | ".join(lines)
+
+    def _drain_stdout(self, proc: subprocess.Popen[str]) -> None:
+        if proc.stdout is None:
+            return
+        try:
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                with self._log_lock:
+                    self._recent_logs.append(line)
+                low = line.lower()
+                if any(
+                    kw in low
+                    for kw in (
+                        "error",
+                        "failed",
+                        "exception",
+                        "unable",
+                        "invalid",
+                        "jwt",
+                        "http",
+                        "opened wallet",
+                    )
+                ):
+                    logger.info("[%s CLI] %s", self.label, line)
+        except Exception:
+            pass
 
     def start(self, simplewallet_exe: Path, daemon_url: str) -> None:
         if self.is_running():
@@ -223,6 +282,10 @@ class WalletProcess:
             raise FileNotFoundError(f"simplewallet.exe missing: {simplewallet_exe}")
         if not self.wallet_path.exists():
             raise FileNotFoundError(f"Wallet file missing: {self.wallet_path}")
+
+        self.last_start_error = ""
+        with self._log_lock:
+            self._recent_logs.clear()
 
         self.rpc_port = find_free_local_port()
         self._jwt_secret = secrets.token_hex(32)
@@ -237,23 +300,29 @@ class WalletProcess:
             f"--rpc-bind-port={self.rpc_port}",
             f"--daemon-address={daemon_arg}",
             f"--jwt-secret={self._jwt_secret}",
-            "--log-level=0",
+            "--log-level=1",
         ]
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self._proc = subprocess.Popen(
             cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
             creationflags=creationflags,
         )
-
-    def _build_auth_headers(self) -> dict[str, str]:
-        now = int(time.time())
-        token = jwt.encode(
-            {"iat": now, "exp": now + 60},
-            self._jwt_secret,
-            algorithm="HS256",
+        self._reader_thread = threading.Thread(
+            target=self._drain_stdout,
+            args=(self._proc,),
+            name=f"WalletStdout-{self.wallet_id}",
+            daemon=True,
         )
+        self._reader_thread.start()
+
+    def _build_auth_headers(self, body_bytes: bytes) -> dict[str, str]:
+        token = build_zano_jwt_token(body_bytes, self._jwt_secret)
         return {
             "Zano-Access-Token": token,
             "Content-Type": "application/json",
@@ -275,15 +344,22 @@ class WalletProcess:
             "method": method,
             "params": params if params is not None else {},
         }
+        body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         try:
             resp = requests.post(
                 url,
-                json=payload,
-                headers=self._build_auth_headers(),
+                data=body_bytes,
+                headers=self._build_auth_headers(body_bytes),
                 timeout=timeout,
             )
-            resp.raise_for_status()
+            if not resp.ok:
+                snippet = resp.text.strip()[:250]
+                raise WalletRpcError(
+                    f"HTTP {resp.status_code} on '{method}': {snippet}"
+                )
             body = resp.json()
+        except WalletRpcError:
+            raise
         except Exception as exc:
             raise WalletRpcError(f"RPC call '{method}' failed: {exc}") from exc
 
@@ -292,16 +368,34 @@ class WalletProcess:
             raise WalletRpcError(f"RPC '{method}' error: {err}")
         return body.get("result") or {}
 
-    def wait_until_ready(self, timeout_sec: float = 25.0) -> bool:
+    def wait_until_ready(self, timeout_sec: float = 45.0) -> bool:
         deadline = time.time() + timeout_sec
+        last_rpc_err = ""
         while time.time() < deadline:
             if not self.is_running():
+                exit_code = self._proc.poll() if self._proc else None
+                tail = self.get_recent_logs_tail()
+                self.last_start_error = (
+                    f"simplewallet.exe exited (code {exit_code}). {tail}"
+                ).strip()
                 return False
             try:
                 self.get_address()
+                self.last_start_error = ""
                 return True
-            except WalletRpcError:
-                time.sleep(0.5)
+            except WalletRpcError as exc:
+                last_rpc_err = str(exc)
+                if "HTTP 401" in last_rpc_err or "HTTP 403" in last_rpc_err:
+                    self.last_start_error = last_rpc_err
+                    logger.error("[%s] %s", self.label, last_rpc_err)
+                    return False
+                time.sleep(0.6)
+
+        tail = self.get_recent_logs_tail()
+        self.last_start_error = (
+            f"Timed out after {int(timeout_sec)}s waiting for RPC. "
+            f"Last RPC status: {last_rpc_err}. CLI log: {tail}"
+        ).strip()
         return False
 
     def get_address(self) -> str:
