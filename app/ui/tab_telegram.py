@@ -18,7 +18,6 @@ from app.ui.theme import (
     FONT_BODY_BOLD,
     FONT_CODE_BIG,
     FONT_MONO,
-    FONT_SMALL,
     FONT_SUBTITLE,
     STATUS_GREEN,
     STATUS_RED,
@@ -63,7 +62,7 @@ class TabTelegram(ctk.CTkScrollableFrame):
         ctk.CTkLabel(
             card1,
             text="Create a bot via @BotFather, paste the token below, then verify ownership with a one-time pairing code so ONLY your Telegram account receives alerts.",
-            font=FONT_SMALL,
+            font=("Segoe UI", 11),
             text_color=TEXT_SECONDARY,
             wraplength=760,
             justify="left",
@@ -231,8 +230,11 @@ class TabTelegram(ctk.CTkScrollableFrame):
             messagebox.showerror("Missing Token", "Please enter your Telegram Bot Token.", parent=self)
             return
 
-        self._cancel_pairing()
-        self._pairing_stop.clear()
+        # Cancel any prior session cleanly using a fresh per-session Event
+        self._pairing_stop.set()
+        stop_evt = threading.Event()
+        self._pairing_stop = stop_evt
+
         self._pair_btn.configure(state="disabled")
         self._pair_instr_lbl.configure(
             text="Verifying bot token with Telegram...", text_color=STATUS_YELLOW
@@ -247,37 +249,47 @@ class TabTelegram(ctk.CTkScrollableFrame):
                 offset = client.flush_updates()
             except Exception as exc:
                 def _err() -> None:
+                    if stop_evt.is_set() or not self.winfo_exists():
+                        return
                     self._pair_btn.configure(state="normal")
                     self._pair_instr_lbl.configure(
                         text=f"❌ Token verification failed: {exc}",
                         text_color=STATUS_RED,
                     )
+
                 self.after(0, _err)
+                return
+
+            if stop_evt.is_set():
                 return
 
             deadline = time.time() + TELEGRAM_PAIRING_TTL_SEC
 
             def _show_code() -> None:
+                if stop_evt.is_set() or not self.winfo_exists():
+                    return
                 self._code_lbl.configure(text=code)
                 self._copy_code_btn.configure(state="normal")
                 self._cancel_pair_btn.configure(state="normal")
 
             self.after(0, _show_code)
 
-            while not self._pairing_stop.is_set() and time.time() < deadline:
-                remaining = int(deadline - time.time())
+            while not stop_evt.is_set() and time.time() < deadline:
+                remaining = max(0, int(deadline - time.time()))
                 self.after(
                     0,
                     lambda r=remaining, b=bot_username: self._pair_instr_lbl.configure(
                         text=f"Send this exact code to @{b} in a private Telegram chat ({r}s remaining):",
                         text_color=STATUS_YELLOW,
                     )
-                    if self.winfo_exists()
+                    if (not stop_evt.is_set() and self.winfo_exists())
                     else None,
                 )
                 auth_info, offset = client.poll_for_pairing(code, offset, poll_timeout=3)
-                if auth_info is not None:
+                if auth_info is not None and not stop_evt.is_set():
                     def _paired() -> None:
+                        if stop_evt.is_set() or not self.winfo_exists():
+                            return
                         vault = self._get_vault()
                         vault.telegram.bot_token = token
                         vault.telegram.bot_username = bot_username
@@ -295,7 +307,7 @@ class TabTelegram(ctk.CTkScrollableFrame):
                     self.after(0, _paired)
                     return
 
-            if not self._pairing_stop.is_set():
+            if not stop_evt.is_set():
                 self.after(
                     0,
                     lambda: self._reset_pair_box(
