@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import re
 import threading
 from tkinter import messagebox
 from typing import Callable
@@ -30,6 +32,35 @@ from app.ui.theme import (
 )
 from app.ui.tray import TrayManager
 from app.vault import VaultManager
+
+
+class _UiSecretFilter(logging.Filter):
+    _RE_TG = re.compile(r"\b\d{7,12}:[A-Za-z0-9_-]{30,}\b")
+    _RE_SEED = re.compile(r"\baZx[1-9A-HJ-NP-Za-km-z]{20,}:[0-9a-fA-F]{64}:\d+\b")
+    _RE_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        msg = self._RE_TG.sub("[REDACTED_BOT_TOKEN]", msg)
+        msg = self._RE_SEED.sub("[REDACTED_TRACKING_SEED]", msg)
+        msg = self._RE_JWT.sub("[REDACTED_JWT]", msg)
+        record.msg = msg
+        record.args = ()
+        return True
+
+
+class _UiLogHandler(logging.Handler):
+    def __init__(self, emit_fn: Callable[[str], None]):
+        super().__init__(level=logging.INFO)
+        self._emit_fn = emit_fn
+        self.addFilter(_UiSecretFilter())
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            text = f"[{record.levelname}] {record.getMessage()}"
+            self._emit_fn(text)
+        except Exception:
+            pass
 
 
 class MainWindow(ctk.CTk):
@@ -81,6 +112,10 @@ class MainWindow(ctk.CTk):
 
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._on_window_close_button)
+
+        # Forward logger output safely to Live Monitor tab
+        self._ui_log_handler = _UiLogHandler(self.append_ui_log)
+        logging.getLogger("zanowatcher").addHandler(self._ui_log_handler)
 
         self.update_idletasks()
         self._lifecycle_hook = WindowsLifecycleHook(
@@ -242,12 +277,7 @@ class MainWindow(ctk.CTk):
         if self._exiting:
             return
         line = f"[{event.wallet_label}] {event.title}: {event.amount_display} {event.message}".strip()
-        self.after(
-            0,
-            lambda: self._tab_monitor.append_log(line)
-            if self.winfo_exists()
-            else None,
-        )
+        self.append_ui_log(line)
 
     def _handle_engine_vault_changed_bg(self, updated_vault: VaultData) -> None:
         self.save_vault(updated_vault, None, None)
@@ -257,8 +287,17 @@ class MainWindow(ctk.CTk):
         )
 
     def append_ui_log(self, message: str) -> None:
-        if self.winfo_exists():
-            self.after(0, lambda: self._tab_monitor.append_log(message))
+        if self._exiting:
+            return
+        try:
+            self.after(
+                0,
+                lambda m=message: self._tab_monitor.append_log(m)
+                if (not self._exiting and self.winfo_exists())
+                else None,
+            )
+        except Exception:
+            pass
 
     def toggle_pause(self) -> None:
         if self._engine.is_paused():
@@ -300,6 +339,10 @@ class MainWindow(ctk.CTk):
 
     def _on_windows_shutdown(self) -> None:
         self._exiting = True
+        try:
+            logging.getLogger("zanowatcher").removeHandler(self._ui_log_handler)
+        except Exception:
+            pass
         self._engine.stop()
         self._tray.stop()
 
@@ -307,6 +350,10 @@ class MainWindow(ctk.CTk):
         if self._exiting:
             return
         self._exiting = True
+        try:
+            logging.getLogger("zanowatcher").removeHandler(self._ui_log_handler)
+        except Exception:
+            pass
         try:
             self._lifecycle_hook.uninstall()
         except Exception:
