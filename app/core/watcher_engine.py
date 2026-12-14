@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from app.constants import (
@@ -56,7 +57,6 @@ def extract_incoming_transfers(
             if amount > 0:
                 by_asset[asset_id] = by_asset.get(asset_id, 0) + amount
 
-    # Fallback for older responses lacking subtransfers_by_pid
     if not by_asset and tx.get("subtransfers"):
         for sub in tx.get("subtransfers") or []:
             if not sub.get("is_income"):
@@ -268,13 +268,11 @@ class WatcherEngine:
             wallets = list(self._vault_data.wallets)
             active_ids = {w.id for w in wallets if w.enabled}
 
-            # Stop disabled or removed wallets
             to_stop = [wid for wid in self._processes if wid not in active_ids]
             for wid in to_stop:
                 proc = self._processes.pop(wid)
                 proc.stop()
 
-            # Rebuild status dict cleanly
             new_statuses: dict[str, WalletRuntimeStatus] = {}
             for w in wallets:
                 existing = self._statuses.get(w.id)
@@ -484,7 +482,6 @@ class WatcherEngine:
             wallet_height = int((tx_res.get("pi") or {}).get("curent_height", 0) or 0)
             transfers = tx_res.get("transfers") or []
 
-            # Fetch missing asset metadata from daemon if an unknown asset appeared
             if wallet.targets.watch_confidential_assets:
                 for tx in transfers:
                     for pid_g in tx.get("subtransfers_by_pid") or []:
@@ -495,7 +492,6 @@ class WatcherEngine:
                                 if desc:
                                     self._asset_cache[aid] = desc
 
-            # Check initial sync vs live watching
             synced_to_tip = daemon_height > 0 and wallet_height >= max(
                 0, daemon_height - 2
             )
@@ -544,7 +540,6 @@ class WatcherEngine:
                     )
                 return
 
-            # Live monitoring state
             with self._lock:
                 st = self._statuses[wallet.id]
                 st.state = WalletRuntimeState.WATCHING
@@ -561,7 +556,6 @@ class WatcherEngine:
             )
             self._evaluate_balance_target(wallet, total_zano)
 
-            # Periodic flush of .wallet & .outkey2ki
             store_interval = self.get_vault_snapshot().settings.store_interval_sec
             last_store = self._state_store.get_last_store_ts(wallet.id)
             if (time.time() - last_store) >= store_interval:
@@ -623,8 +617,7 @@ class WatcherEngine:
                     if price > 0:
                         usd_str = f"~${inc['amount'] * price:,.2f}"
 
-                # Unconfirmed mempool or below required confirmations
-                if tx_height == 0 or confs < req_confs:
+                if req_confs > 0 and (tx_height == 0 or confs < req_confs):
                     if (
                         wallet.targets.notify_mempool_pending
                         and prev_state != TxAlertState.PENDING.value
@@ -656,13 +649,14 @@ class WatcherEngine:
                         wallet.id, tx_hash, TxAlertState.CONFIRMED.value
                     )
                     new_confirmed_found = True
+                    conf_label = "Mempool (0 conf threshold)" if tx_height == 0 else f"Confirmed ({confs} confs)"
                     self._notifier.dispatch(
                         AlertEvent(
                             wallet_id=wallet.id,
                             wallet_label=wallet.label,
                             event_type="deposit_confirmed",
-                            title="💰 Deposit Confirmed",
-                            message=f"Confirmed ({confs} confs) | Total Balance: {total_zano:.4f} ZANO",
+                            title="💰 Deposit Received",
+                            message=f"{conf_label} | Total Balance: {total_zano:.4f} ZANO",
                             tx_hash=tx_hash,
                             amount_display=amt_str,
                             usd_display=usd_str,
@@ -707,7 +701,6 @@ class WatcherEngine:
                 )
             )
         elif total_zano < threshold * 0.99 and rec.balance_target_hit:
-            # Reset target flag if balance drops noticeably below threshold
             self._state_store.update_balance_state(wallet.id, total_zano, False)
         else:
             self._state_store.update_balance_state(
