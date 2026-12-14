@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
+import json
 import logging
 from pathlib import Path
 
-import jwt
 import pytest
 
 from app.core.wallet_process import (
@@ -49,16 +51,36 @@ def test_invalid_view_key_length_rejected() -> None:
         validate_tracking_seed(bad_seed)
 
 
-def test_zano_jwt_token_contains_body_hash_user_salt_exp() -> None:
+def test_zano_jwt_token_matches_zano_standard_base64_spec() -> None:
     body = b'{"jsonrpc":"2.0","id":0,"method":"getaddress","params":{}}'
     secret = "a" * 64
     token = build_zano_jwt_token(body, secret)
-    decoded = jwt.decode(token, secret, algorithms=["HS256"])
+    parts = token.split(".")
+    assert len(parts) == 3
+    assert "=" not in token
+    assert "-" not in token and "_" not in token
 
-    assert decoded["body_hash"] == hashlib.sha256(body).hexdigest()
-    assert decoded["user"] == "zano_watcher"
-    assert isinstance(decoded["salt"], str) and len(decoded["salt"]) == 64
-    assert isinstance(decoded["exp"], int)
+    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+    expected_sig = (
+        base64.b64encode(
+            hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+        )
+        .decode("ascii")
+        .rstrip("=")
+    )
+    assert hmac.compare_digest(parts[2], expected_sig)
+
+    def _dec(part: str) -> dict[str, object]:
+        padded = part + "=" * (-len(part) % 4)
+        return json.loads(base64.b64decode(padded).decode("utf-8"))
+
+    header = _dec(parts[0])
+    payload = _dec(parts[1])
+    assert header == {"alg": "HS256", "typ": "JWT"}
+    assert payload["body_hash"] == hashlib.sha256(body).hexdigest()
+    assert payload["user"] == "zano_extension"
+    assert isinstance(payload["salt"], str) and len(payload["salt"]) == 64
+    assert isinstance(payload["exp"], int)
 
 
 def test_master_password_vault_roundtrip_and_tamper_protection(tmp_path: Path) -> None:
