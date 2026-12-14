@@ -33,7 +33,7 @@ ZanoWatcher is engineered strictly as a **non-custodial, watch-only monitoring t
    - Users fetch `simplewallet.exe` directly from official Zano releases and can verify its SHA-256 checksum inside ZanoWatcher before execution.
 
 6. **Secret Redaction in Logs**
-   - `simplewallet.exe` runs with `--log-level=0`, and ZanoWatcher's logger filters bot tokens, tracking seeds, JWT secrets, and passwords prior to disk or UI output.
+   - `simplewallet.exe` runs with `--log-level=1`, and ZanoWatcher's logger filters bot tokens, tracking seeds, JWT secrets, and passwords prior to disk or UI output.
 
 ## Supported Versions
 
