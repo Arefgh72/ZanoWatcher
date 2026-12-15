@@ -39,7 +39,7 @@ jobs:
           pyinstaller --noconfirm --clean ZanoWatcher.spec
           New-Item -ItemType Directory -Force -Path "dist\ZanoWatcher\bin" | Out-Null
           "Place the official Zano simplewallet.exe binary in this folder.`nDownload from: https://github.com/hyle-team/zano/releases" | Out-File -Encoding utf8 "dist\ZanoWatcher\bin\PUT_simplewallet_exe_HERE.txt"
-          Copy-Item "README.md","LICENSE","SECURITY.md" -Destination "dist\ZanoWatcher\"
+          Copy-Item "README.md","LICENSE", -Destination "dist\ZanoWatcher\"
           Compress-Archive -Path "dist\ZanoWatcher\*" -DestinationPath "dist\ZanoWatcher-Win64-Portable.zip" -Force
           $hash = (Get-FileHash "dist\ZanoWatcher-Win64-Portable.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  ZanoWatcher-Win64-Portable.zip" | Out-File -Encoding ascii "dist\ZanoWatcher-Win64-Portable.zip.sha256"
